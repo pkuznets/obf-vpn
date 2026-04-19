@@ -43,6 +43,28 @@ public struct ObfProfile: Codable {
         disableIpv6 = try c.decodeIfPresent(Bool.self, forKey: .disableIpv6) ?? false
     }
 
+    public init(
+        mode: String,
+        localIP: String = "0.0.0.0",
+        peerIP: String = "0.0.0.0",
+        server: String,
+        port: Int,
+        packetSize: Int = 0,
+        padMode: String,
+        directHosts: [String]? = nil,
+        disableIpv6: Bool = false
+    ) {
+        self.mode = mode
+        self.localIP = localIP
+        self.peerIP = peerIP
+        self.server = server
+        self.port = port
+        self.packetSize = packetSize
+        self.padMode = padMode
+        self.directHosts = directHosts
+        self.disableIpv6 = disableIpv6
+    }
+
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(mode, forKey: .mode)

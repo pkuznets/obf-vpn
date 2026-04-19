@@ -30,6 +30,38 @@
 
 #define SRV_EP_MAX 256
 
+/*
+ * Полный лог каждого wire-кадра на stderr: OBF_WIRE_LOG=1
+ * Выключить: OBF_WIRE_LOG=0 или unset (по умолчанию выключено).
+ */
+static int obf_wire_pkt_log_enabled(void)
+{
+    static int v = -1;
+
+    if (v >= 0)
+        return v;
+    {
+        const char *e = getenv("OBF_WIRE_LOG");
+
+        if (!e || !e[0])
+            v = 0;
+        else if (e[0] == '0' && e[1] == '\0')
+            v = 0;
+        else
+            v = 1;
+    }
+    return v;
+}
+
+static void obf_wire_hex_prefix(const uint8_t *d, size_t n, char *buf, size_t buflen)
+{
+    size_t k = n > 24 ? 24 : n;
+    size_t o = 0;
+
+    for (size_t i = 0; i < k && o + 3 < buflen; i++)
+        o += (size_t)snprintf(buf + o, buflen - o, "%02x", d[i]);
+}
+
 typedef struct {
     uint32_t           inner_ip_host;
     struct sockaddr_in udp;
@@ -727,6 +759,13 @@ int tunnel_run(const tunnel_cfg_t *cfg)
 
     int server_hs_done = server_hs_wait_in_loop ? 0 : 1;
 
+    uint64_t wire_trace_rx_n = 0;
+    uint64_t wire_trace_tx_n = 0;
+    const int wire_trace = obf_wire_pkt_log_enabled();
+
+    if (wire_trace)
+        obf_log_info("tunnel: OBF_WIRE_LOG=1 — logging each UDP wire frame");
+
     obf_log_info("tunnel: main loop  pad_mode=%d  wire_size=%d  stats every %ds",
                  (int)p->pad_mode, wire_size, stat_iv);
 
@@ -797,6 +836,27 @@ int tunnel_run(const tunnel_cfg_t *cfg)
                                              raw_buf, &rx_seq);
                 if (real_len < 0) continue;
 
+                if (wire_trace) {
+                    char hxw[80];
+                    char hxr[80];
+                    uint16_t wseq = ((uint16_t)wire_buf[0] << 8) | wire_buf[1];
+                    uint16_t hdr_real =
+                        ((uint16_t)wire_buf[2] << 8) | wire_buf[3];
+
+                    obf_wire_hex_prefix(wire_buf,
+                                        (size_t)n > 32 ? 32 : (size_t)n, hxw,
+                                        sizeof hxw);
+                    obf_wire_hex_prefix(
+                        raw_buf,
+                        (size_t)real_len > 24 ? 24 : (size_t)real_len, hxr,
+                        sizeof hxr);
+                    obf_log_info("wire UDP→TUN #%llu wire_len=%zd seq=%u "
+                                 "hdr_real=%u ip_payload=%d hex_wire=%s hex_ip=%s",
+                                 (unsigned long long)++wire_trace_rx_n, n,
+                                 (unsigned)wseq, (unsigned)hdr_real, real_len,
+                                 hxw, hxr);
+                }
+
                 if (cfg->is_server)
                     srv_ep_learn(&epmap, raw_buf, real_len, &src);
 
@@ -838,6 +898,10 @@ int tunnel_run(const tunnel_cfg_t *cfg)
                                      inet_ntoa(src.sin_addr),
                                      (unsigned)ntohs(src.sin_port));
                     }
+                } else if (cfg->is_server) {
+                    obf_log_warn("tunnel: tun_write failed len=%d (UDP→TUN) — "
+                                 "check tun interface / routes; client traffic will not forward",
+                                 real_len);
                 }
             }
         }
@@ -903,6 +967,28 @@ int tunnel_run(const tunnel_cfg_t *cfg)
                         }
                         obf_log_warn("sendto: %s", strerror(errno));
                     } else {
+                        if (wire_trace) {
+                            char hxw[80];
+                            char hxr[80];
+                            uint16_t wseq = ((uint16_t)wire_buf[0] << 8) | wire_buf[1];
+                            uint16_t hdr_real =
+                                ((uint16_t)wire_buf[2] << 8) | wire_buf[3];
+
+                            obf_wire_hex_prefix(
+                                wire_buf,
+                                (size_t)wn > 32 ? 32 : (size_t)wn, hxw,
+                                sizeof hxw);
+                            obf_wire_hex_prefix(
+                                raw_buf,
+                                (size_t)n > 24 ? 24 : (size_t)n, hxr,
+                                sizeof hxr);
+                            obf_log_info(
+                                "wire TUN→UDP #%llu wire_len=%d seq=%u "
+                                "hdr_real=%u tun_read=%d hex_wire=%s hex_ip=%s",
+                                (unsigned long long)++wire_trace_tx_n, wn,
+                                (unsigned)wseq, (unsigned)hdr_real, n, hxw,
+                                hxr);
+                        }
                         if (!cfg->is_server)
                             client_wire_hist_record(&hist_wire_tx, wn);
                         st_tun_udp_pkts++;

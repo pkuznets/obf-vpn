@@ -3,6 +3,7 @@ import Foundation
 import NetworkExtension
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let obfAppLog = Logger(subsystem: "myvpn.app.ObfVpn", category: "app")
 
@@ -10,127 +11,252 @@ struct ContentView: View {
     private let tunnelBundleId = "myvpn.app.ObfVpn.ObfVpnTunnel"
     private let profileDefaultsKey = "obfvpn_profile_json_utf8"
 
-    @State private var profileText = ""
+    @State private var profile = ContentView.defaultProfile()
     @State private var status = "Готово"
     @State private var busy = false
+    @State private var importProfile = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("obfvpn").font(.title2).frame(maxWidth: .infinity, alignment: .center)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("obfvpn").font(.title2).frame(maxWidth: .infinity, alignment: .center)
 
-            Text(status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+
+                Text("Профиль")
+                    .font(.subheadline.weight(.semibold))
+
+                profileFields
+
+                HStack(spacing: 12) {
+                    Button("Загрузить JSON…") { importProfile = true }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                    Button("Сохранить") { saveProfile() }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                    Button("Сброс") { resetProfile() }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                }
                 .frame(maxWidth: .infinity)
 
-            Text("Профиль (JSON)")
-                .font(.subheadline.weight(.semibold))
-
-            TextEditor(text: $profileText)
-                .font(.system(.caption, design: .monospaced))
-                .frame(minHeight: 200, maxHeight: 320)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary, lineWidth: 1))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            HStack(spacing: 12) {
-                Button("Сохранить") { saveProfile() }
-                    .buttonStyle(.bordered)
-                    .disabled(busy)
-                Button("Сброс") { resetProfile() }
-                    .buttonStyle(.bordered)
-                    .disabled(busy)
+                HStack(spacing: 16) {
+                    Button("Подключить") { connect() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy)
+                    Button("Отключить") { disconnect() }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                }
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
-
-            HStack(spacing: 16) {
-                Button("Подключить") { connect() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy)
-                Button("Отключить") { disconnect() }
-                    .buttonStyle(.bordered)
-                    .disabled(busy)
-            }
-            .frame(maxWidth: .infinity)
+            .padding()
         }
-        .padding()
         .onAppear {
             obfAppLog.info("onAppear")
             loadProfileFromStorageOrBundle()
             refreshVpnStatusFromPreferences()
         }
+        .fileImporter(
+            isPresented: $importProfile,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let ok = url.startAccessingSecurityScopedResource()
+                defer {
+                    if ok { url.stopAccessingSecurityScopedResource() }
+                }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let p = try ObfProfile.parse(jsonData: data)
+                    profile = p
+                    status = "Профиль загружен из файла"
+                    obfAppLog.info("profile imported from file")
+                } catch {
+                    status = "Не удалось прочитать профиль: \(error.localizedDescription)"
+                    obfAppLog.error("import: \(error.localizedDescription, privacy: .public)")
+                }
+            case .failure(let err):
+                status = "Импорт: \(err.localizedDescription)"
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { note in
-            // Never call loadAllFromPreferences on every status ping: it triggers heavy
-            // ne_session / XPC work and can exhaust Mach ports (ExcResource) or hang the
-            // main thread (scene-update watchdog). Prefer the connection attached to the note.
             obfAppLog.info("NEVPNStatusDidChange")
             if let conn = note.object as? NEVPNConnection {
                 applyVpnStatus(conn)
                 return
             }
-            obfAppLog.debug("NEVPNStatusDidChange: note.object is not NEVPNConnection; skipping (no loadAll)")
+            obfAppLog.debug("NEVPNStatusDidChange: note.object is not NEVPNConnection; skipping")
         }
     }
 
-    private func loadEmbeddedProfileString() -> String {
+    private var profileFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            fieldRow("mode") {
+                TextField("client", text: $profile.mode)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow("local_ip") {
+                TextField("0.0.0.0", text: $profile.localIP)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow("peer_ip") {
+                TextField("0.0.0.0", text: $profile.peerIP)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow("server") {
+                TextField("хост или IP", text: $profile.server)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow("port") {
+                TextField("5555", text: Binding(
+                    get: { String(profile.port) },
+                    set: { profile.port = Int($0) ?? profile.port }
+                ))
+                .keyboardType(.numberPad)
+            }
+            fieldRow("packet_size") {
+                TextField("0 = по умолчанию", text: Binding(
+                    get: { String(profile.packetSize) },
+                    set: { profile.packetSize = Int($0) ?? profile.packetSize }
+                ))
+                .keyboardType(.numberPad)
+            }
+            fieldRow("pad_mode") {
+                TextField("fixed", text: $profile.padMode)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow("direct_hosts") {
+                TextField("через запятую, пусто = нет", text: Binding(
+                    get: { profile.directHosts?.joined(separator: ", ") ?? "" },
+                    set: { s in
+                        let parts = s.split { $0 == "," || $0.isWhitespace }
+                            .map { String($0) }
+                            .filter { !$0.isEmpty }
+                        profile.directHosts = parts.isEmpty ? nil : parts
+                    }
+                ))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            }
+            Toggle("disable_ipv6", isOn: $profile.disableIpv6)
+                .font(.subheadline)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).stroke(.quaternary, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func fieldRow(_ key: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(key).font(.caption).foregroundStyle(.secondary)
+            content()
+                .font(.body)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(.secondarySystemBackground)))
+        }
+    }
+
+    private static func defaultProfile() -> ObfProfile {
+        ObfProfile(
+            mode: "client",
+            localIP: "0.0.0.0",
+            peerIP: "0.0.0.0",
+            server: "",
+            port: 5555,
+            packetSize: 0,
+            padMode: "fixed",
+            directHosts: nil,
+            disableIpv6: true
+        )
+    }
+
+    private func loadEmbeddedProfile() throws -> ObfProfile {
         guard let url = Bundle.main.url(forResource: "profile", withExtension: "json"),
-              let s = try? String(contentsOf: url, encoding: .utf8)
+              let data = try? Data(contentsOf: url)
         else {
-            return "{\n  \"mode\": \"client\",\n  \"server\": \"\",\n  \"port\": 5555\n}\n"
+            return Self.defaultProfile()
+        }
+        return try ObfProfile.parse(jsonData: data)
+    }
+
+    private func loadProfileFromStorageOrBundle() {
+        if let saved = UserDefaults.standard.string(forKey: profileDefaultsKey), !saved.isEmpty,
+           let d = saved.data(using: .utf8) {
+            do {
+                profile = try ObfProfile.parse(jsonData: d)
+                obfAppLog.info("profile loaded from UserDefaults")
+                return
+            } catch {
+                obfAppLog.error("UserDefaults profile invalid: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        do {
+            profile = try loadEmbeddedProfile()
+            obfAppLog.info("profile from bundle or default")
+        } catch {
+            profile = Self.defaultProfile()
+            status = "Встроенный profile.json: \(error.localizedDescription)"
+        }
+    }
+
+    private func encodeProfileToJSON() throws -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(profile)
+        guard let s = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "ObfVpn", code: 0, userInfo: [NSLocalizedDescriptionKey: "UTF-8"])
         }
         return s
     }
 
-    private func loadProfileFromStorageOrBundle() {
-        if let saved = UserDefaults.standard.string(forKey: profileDefaultsKey), !saved.isEmpty {
-            profileText = saved
-            obfAppLog.info("profile loaded from UserDefaults, \(saved.count, privacy: .public) chars")
-        } else {
-            profileText = loadEmbeddedProfileString()
-            obfAppLog.info("profile from bundle, \(self.profileText.count, privacy: .public) chars")
-        }
-    }
-
     private func saveProfile() {
-        if let err = jsonValidationError(profileText) {
-            status = err
-            obfAppLog.error("saveProfile validation: \(err, privacy: .public)")
+        do {
+            try profile.validateClient()
+        } catch {
+            status = error.localizedDescription
+            obfAppLog.error("saveProfile validate: \(error.localizedDescription, privacy: .public)")
             return
         }
-        UserDefaults.standard.set(profileText, forKey: profileDefaultsKey)
-        status = "Профиль сохранён"
-        obfAppLog.info("profile saved to UserDefaults")
+        do {
+            let s = try encodeProfileToJSON()
+            UserDefaults.standard.set(s, forKey: profileDefaultsKey)
+            status = "Профиль сохранён"
+            obfAppLog.info("profile saved to UserDefaults")
+        } catch {
+            status = "Ошибка кодирования: \(error.localizedDescription)"
+        }
     }
 
     private func resetProfile() {
         UserDefaults.standard.removeObject(forKey: profileDefaultsKey)
-        profileText = loadEmbeddedProfileString()
+        do {
+            profile = try loadEmbeddedProfile()
+        } catch {
+            profile = Self.defaultProfile()
+        }
         status = "Восстановлен профиль из приложения"
     }
 
-    private func jsonValidationError(_ s: String) -> String? {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty {
-            return "Профиль пуст"
-        }
-        guard let d = t.data(using: .utf8) else {
-            return "Не UTF-8"
-        }
-        do {
-            let obj = try JSONSerialization.jsonObject(with: d)
-            if obj is [String: Any] {
-                return nil
-            }
-            return "JSON должен быть объектом { … }"
-        } catch {
-            return "Невалидный JSON: \(error.localizedDescription)"
-        }
-    }
-
-    private func profileDataForTunnel() -> Data? {
-        let t = profileText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.data(using: .utf8)
+    private func profileDataForTunnel() throws -> Data {
+        try profile.validateClient()
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        return try enc.encode(profile)
     }
 
     private func applyVpnStatus(_ conn: NEVPNConnection) {
@@ -149,7 +275,6 @@ struct ContentView: View {
         @unknown default:
             status = "Состояние VPN: \(conn.status.rawValue)"
         }
-        obfAppLog.info("UI status → \(self.status, privacy: .public)")
     }
 
     private func refreshVpnStatusFromPreferences() {
@@ -178,22 +303,23 @@ struct ContentView: View {
     }
 
     private func connect() {
-        if let err = jsonValidationError(profileText) {
-            status = err
-            obfAppLog.error("connect cancelled: \(err, privacy: .public)")
+        let json: Data
+        do {
+            json = try profileDataForTunnel()
+        } catch {
+            status = error.localizedDescription
+            obfAppLog.error("connect validate: \(error.localizedDescription, privacy: .public)")
             return
         }
-        UserDefaults.standard.set(profileText, forKey: profileDefaultsKey)
-        obfAppLog.info("connect: profile JSON bytes=\(profileText.utf8.count, privacy: .public)")
+        do {
+            let s = try encodeProfileToJSON()
+            UserDefaults.standard.set(s, forKey: profileDefaultsKey)
+        } catch {
+            obfAppLog.error("connect: could not mirror profile to UserDefaults: \(error.localizedDescription, privacy: .public)")
+        }
 
         busy = true
         status = "Загрузка VPN-профиля…"
-        guard let json = profileDataForTunnel(), !json.isEmpty else {
-            status = "Пустой профиль"
-            busy = false
-            obfAppLog.error("connect: empty profile after trim")
-            return
-        }
 
         NETunnelProviderManager.loadAllFromPreferences { managers, err in
             if let err {
@@ -210,10 +336,8 @@ struct ContentView: View {
                 return p.providerBundleIdentifier == tunnelBundleId
             }) {
                 mgr = existing
-                DispatchQueue.main.async { obfAppLog.info("connect: reusing existing VPN manager") }
             } else {
                 mgr = NETunnelProviderManager()
-                DispatchQueue.main.async { obfAppLog.info("connect: new NETunnelProviderManager") }
             }
 
             let proto = NETunnelProviderProtocol()
@@ -237,9 +361,6 @@ struct ContentView: View {
                 do {
                     try mgr.connection.startVPNTunnel()
                     DispatchQueue.main.async {
-                        // Do not call applyVpnStatus(mgr.connection) here: status is often still
-                        // .disconnected until the system posts NEVPNStatusDidChange, which would
-                        // incorrectly show «Отключено». Prefer notifications + one delayed sync.
                         status = "Подключение…"
                         busy = false
                         obfAppLog.info("startVPNTunnel() ok")
@@ -265,14 +386,12 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if let e = err {
                     obfAppLog.error("disconnect load: \(e.localizedDescription, privacy: .public)")
-                } else {
-                    if let m = managers?.first(where: { m in
-                        guard let p = m.protocolConfiguration as? NETunnelProviderProtocol else { return false }
-                        return p.providerBundleIdentifier == self.tunnelBundleId
-                    }) {
-                        m.connection.stopVPNTunnel()
-                        obfAppLog.info("stopVPNTunnel sent")
-                    }
+                } else if let m = managers?.first(where: { m in
+                    guard let p = m.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+                    return p.providerBundleIdentifier == self.tunnelBundleId
+                }) {
+                    m.connection.stopVPNTunnel()
+                    obfAppLog.info("stopVPNTunnel sent")
                 }
                 status = "Отключено"
                 busy = false

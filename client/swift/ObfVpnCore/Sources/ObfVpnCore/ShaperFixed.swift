@@ -9,12 +9,14 @@ public enum ShaperFixed {
             throw NSError(domain: "ShaperFixed", code: 1, userInfo: [NSLocalizedDescriptionKey: "payload > packet_size"])
         }
         var out = [UInt8](repeating: 0, count: 4 + packetSize)
-        let sb = seq.bigEndian
-        out[0] = UInt8((sb >> 8) & 0xff)
-        out[1] = UInt8(sb & 0xff)
-        let rb = UInt16(payload.count).bigEndian
-        out[2] = UInt8((rb >> 8) & 0xff)
-        out[3] = UInt8(rb & 0xff)
+        /* Нельзя брать .bigEndian у UInt16 и потом >>8: на ARM64 это инвертирует байты.
+         * Например, для 66 (0x0042): UInt16(66).bigEndian = 0x4200, и (0x4200 >> 8) = 0x42,
+         * а (0x4200 & 0xFF) = 0x00 — на провод идёт [0x42, 0x00] = 16896 вместо [0x00, 0x42].
+         * Правильно: UInt32-сдвиг напрямую (см. ObfHandshake.packHello). */
+        out[0] = UInt8((UInt32(seq) >> 8) & 0xff)
+        out[1] = UInt8(UInt32(seq) & 0xff)
+        out[2] = UInt8((UInt32(payload.count) >> 8) & 0xff)
+        out[3] = UInt8(UInt32(payload.count) & 0xff)
         payload.withUnsafeBytes { src in
             guard let base = src.bindMemory(to: UInt8.self).baseAddress else { return }
             for i in 0 ..< payload.count { out[4 + i] = base[i] }
