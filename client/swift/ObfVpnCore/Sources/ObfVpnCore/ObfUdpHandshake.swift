@@ -174,7 +174,15 @@ public enum ObfUdpHandshake {
 
         let sem = DispatchSemaphore(value: 0)
         var handshakeError: Error?
+        var signalled = false
         var helloSent = false
+
+        func signalOnce(_ err: Error?) {
+            guard !signalled else { return }
+            signalled = true
+            handshakeError = err
+            sem.signal()
+        }
 
         conn.stateUpdateHandler = { state in
             switch state {
@@ -192,35 +200,23 @@ public enum ObfUdpHandshake {
                 )
                 conn.send(content: hello, contentContext: .defaultMessage, isComplete: true, completion: .contentProcessed { err in
                     if let err {
-                        handshakeError = err
-                        sem.signal()
+                        signalOnce(err)
                         return
                     }
                     conn.receive(minimumIncompleteLength: 16, maximumLength: 65535) { data, _, _, recvErr in
                         if let recvErr {
-                            handshakeError = recvErr
-                            sem.signal()
+                            signalOnce(recvErr)
                             return
                         }
                         guard let data, data.count >= 16 else {
-                            handshakeError = NSError(
-                                domain: "ObfVpn",
-                                code: 2,
-                                userInfo: [NSLocalizedDescriptionKey: "Пустой ответ HELLO"]
-                            )
-                            sem.signal()
+                            signalOnce(NSError(domain: "ObfVpn", code: 2,
+                                               userInfo: [NSLocalizedDescriptionKey: "Пустой ответ HELLO"]))
                             return
                         }
                         if wantPeer, data.count < ObfHandshake.ackExtendedBytes, !allowShortAckPeerHeuristic {
-                            handshakeError = NSError(
-                                domain: "ObfVpn",
-                                code: 7,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey:
-                                        "Нужен расширенный ACK 20 B для peer_ip (обновите сервер)"
-                                ]
-                            )
-                            sem.signal()
+                            signalOnce(NSError(domain: "ObfVpn", code: 7,
+                                               userInfo: [NSLocalizedDescriptionKey:
+                                                "Нужен расширенный ACK 20 B для peer_ip (обновите сервер)"]))
                             return
                         }
                         let head = data.prefix(16)
@@ -234,19 +230,15 @@ public enum ObfUdpHandshake {
                             if let hint = ObfHandshake.nakServerEchoSummary(nakData) {
                                 ui["nakHint"] = hint
                             }
-                            handshakeError = NSError(domain: "ObfVpn", code: 3, userInfo: ui)
-                            sem.signal()
+                            signalOnce(NSError(domain: "ObfVpn", code: 3, userInfo: ui))
                             return
                         }
                         if ObfHandshake.isAckMatching(Data(head), packetSize: ps, padMode: profCopy.padModeWire, port: pr) {
                             if wantLocal {
                                 guard let assigned = ObfHandshake.assignedIpv4String(fromAck: Data(head)) else {
-                                    handshakeError = NSError(
-                                        domain: "ObfVpn",
-                                        code: 6,
-                                        userInfo: [NSLocalizedDescriptionKey: "Сервер не выдал tunnel IPv4 (ACK tail пуст)"]
-                                    )
-                                    sem.signal()
+                                    signalOnce(NSError(domain: "ObfVpn", code: 6,
+                                                       userInfo: [NSLocalizedDescriptionKey:
+                                                        "Сервер не выдал tunnel IPv4 (ACK tail пуст)"]))
                                     return
                                 }
                                 profCopy.localIP = assigned
@@ -254,59 +246,37 @@ public enum ObfUdpHandshake {
                             if wantPeer {
                                 if data.count >= ObfHandshake.ackExtendedBytes {
                                     guard let gw = ObfHandshake.gatewayIpv4String(fromExtendedAck: data) else {
-                                        handshakeError = NSError(
-                                            domain: "ObfVpn",
-                                            code: 8,
-                                            userInfo: [NSLocalizedDescriptionKey: "Расширенный ACK без gateway IPv4"]
-                                        )
-                                        sem.signal()
+                                        signalOnce(NSError(domain: "ObfVpn", code: 8,
+                                                           userInfo: [NSLocalizedDescriptionKey:
+                                                            "Расширенный ACK без gateway IPv4"]))
                                         return
                                     }
                                     profCopy.peerIP = gw
                                 } else if allowShortAckPeerHeuristic {
                                     guard let guess = heuristicGatewaySameSlash24(as: profCopy.localIP) else {
-                                        handshakeError = NSError(
-                                            domain: "ObfVpn",
-                                            code: 9,
-                                            userInfo: [
-                                                NSLocalizedDescriptionKey:
-                                                    "Не удалось угадать peer_ip по local_ip (задайте peer_ip вручную или обновите сервер)"
-                                            ]
-                                        )
-                                        sem.signal()
+                                        signalOnce(NSError(domain: "ObfVpn", code: 9,
+                                                           userInfo: [NSLocalizedDescriptionKey:
+                                                            "Не удалось угадать peer_ip по local_ip (задайте peer_ip вручную или обновите сервер)"]))
                                         return
                                     }
                                     if guess == profCopy.localIP {
-                                        handshakeError = NSError(
-                                            domain: "ObfVpn",
-                                            code: 10,
-                                            userInfo: [
-                                                NSLocalizedDescriptionKey:
-                                                    "Эвристика peer_ip совпала с local_ip — укажите peer_ip в profile.json"
-                                            ]
-                                        )
-                                        sem.signal()
+                                        signalOnce(NSError(domain: "ObfVpn", code: 10,
+                                                           userInfo: [NSLocalizedDescriptionKey:
+                                                            "Эвристика peer_ip совпала с local_ip — укажите peer_ip в profile.json"]))
                                         return
                                     }
                                     profCopy.peerIP = guess
                                 }
                             }
-                            sem.signal()
+                            signalOnce(nil)
                             return
                         }
-                        handshakeError = NSError(
-                            domain: "ObfVpn",
-                            code: 4,
-                            userInfo: [NSLocalizedDescriptionKey: "Не ACK после HELLO"]
-                        )
-                        sem.signal()
+                        signalOnce(NSError(domain: "ObfVpn", code: 4,
+                                           userInfo: [NSLocalizedDescriptionKey: "Не ACK после HELLO"]))
                     }
                 })
             case .failed(let e):
-                if !helloSent {
-                    handshakeError = e
-                    sem.signal()
-                }
+                signalOnce(e)
             default:
                 break
             }
