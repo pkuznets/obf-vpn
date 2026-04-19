@@ -1,0 +1,40 @@
+# --- Сборки и артефакты компиляции ---
+/obfvpn
+native/obfvpn
+native/**/*.o
+native/**/*.d
+
+# Swift Package Manager
+.build/
+.swiftpm/
+**/.build/
+
+# Xcode / iOS (DerivedData, локальные сборки)
+**/DerivedData/
+**/build*/
+**/Index/
+**/ModuleCache.noindex/
+**/Logs/
+**/*.xcuserstate
+**/xcuserdata/
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.moved-aside
+
+# Локальные дампы / логи с устройств, не часть исходников
+.device-logs/
+*.ips
+
+# Локальные настройки IDE / агентов (не репозиторий)
+.cursor/
+.claude/
+
+# Системное
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Случайные логи в корне разработки (не документация)
+/server.log

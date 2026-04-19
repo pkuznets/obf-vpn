@@ -1,0 +1,15 @@
+{
+  "mode":           "client",
+  "server":         "YOUR_VPN_SERVER_IP",
+  "port":           5555,
+  "packet_size":    1000,
+  "pad_mode":       "fixed",
+  "direct_hosts":   [],
+  "routes":         ["0.0.0.0/0"],
+  "disable_ipv6":   false,
+  "control_key":    "",
+  "control_fifo":   "",
+  "stats_interval_sec":         5,
+  "net_refresh_interval_sec":  12,
+  "hist_interval_sec":          15
+}
